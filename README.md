@@ -13,6 +13,7 @@ A set of Python + Playwright scripts that scrape track links from a Spotify play
 │   ├── add_to_ytmusic.py
 │   ├── retry_failed_ytmusic.py
 │   ├── clear_manual_errors.py
+│   ├── clear_logs.py
 │   ├── run_sync.py
 │   └── run_sync_with_retry.py
 ├── log/
@@ -62,6 +63,12 @@ python scripts/retry_failed_ytmusic.py
 To reset `log/ytmusic_manual.txt` back to a blank file:
 ```bash
 python scripts/clear_manual_errors.py
+```
+
+### Clear All Log & State Files
+To clear all generated runtime logs and checkpoints inside `log/` (preserving `log/.gitkeep` and resetting `log/ytmusic_manual.txt` to a blank file):
+```bash
+python scripts/clear_logs.py
 ```
 
 ### Run Individual Base Scripts
