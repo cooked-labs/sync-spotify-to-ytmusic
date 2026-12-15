@@ -1,8 +1,8 @@
 # Browser debug profile & runtime artifacts
 chrome_debug/
 *.tmp
-log/
-logs/
+log/*
+!log/.gitkeep
 
 # Python cache & virtual environments
 __pycache__/

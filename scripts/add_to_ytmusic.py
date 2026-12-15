@@ -5,7 +5,7 @@ import subprocess
 import time
 
 from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 import requests
 
 CHROME_PATHS = [
@@ -151,6 +151,46 @@ def resolve_track_query(item: str) -> str:
     return cleaned
 
 
+def refresh_ytmusic_page(page, reason: str = "") -> None:
+    """Reload YouTube Music and wait for the nav bar / search box to become ready."""
+    msg = f" ({reason})" if reason else ""
+    print(f"  Refreshing YouTube Music tab{msg}...")
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=25000)
+    except Exception:
+        page.goto(YTMUSIC_URL, wait_until="domcontentloaded", timeout=25000)
+
+    search_box = page.locator("ytmusic-search-box").first
+    search_box.wait_for(state="visible", timeout=20000)
+    time.sleep(1.5)
+
+
+def is_page_unresponsive_or_timed_out(page) -> bool:
+    """Detect common YouTube Music stall/error states or missing search box."""
+    try:
+        search_box = page.locator("ytmusic-search-box").first
+        if search_box.count() == 0 or not search_box.is_visible():
+            return True
+
+        body_text = (page.locator("body").inner_text(timeout=2000) or "").lower()
+        error_markers = (
+            "something went wrong",
+            "no internet connection",
+            "try again",
+            "this site can’t be reached",
+            "this site can't be reached",
+            "aw, snap!",
+        )
+        return any(marker in body_text for marker in error_markers)
+    except Exception:
+        return True
+
+
 def find_library_menu_item(page):
     """Locate the menu item in the open YouTube Music menu that saves/removes library items."""
     menu_items = page.locator(
@@ -291,20 +331,30 @@ def is_song_in_library_results(page, expected_song: str, expected_artist: str = 
 
 
 def get_top_visible_rows(page, limit: int = 3):
-    """Return up to `limit` visible song/result rows in display order."""
+    """Return up to `limit` visible song/result rows in display order, scrolling if needed."""
     rows = page.locator("ytmusic-responsive-list-item-renderer")
     selected = []
-    count = rows.count()
+    seen_indices = set()
 
-    for i in range(count):
-        row = rows.nth(i)
-        try:
-            if row.is_visible():
-                selected.append(row)
-                if len(selected) >= limit:
-                    break
-        except Exception:
-            continue
+    for _ in range(4):
+        count = rows.count()
+        for i in range(count):
+            if i in seen_indices:
+                continue
+            row = rows.nth(i)
+            try:
+                if row.is_visible():
+                    seen_indices.add(i)
+                    selected.append(row)
+                    if len(selected) >= limit:
+                        return selected
+            except Exception:
+                continue
+
+        if len(selected) >= limit or count <= len(seen_indices):
+            break
+        page.mouse.wheel(0, 600)
+        time.sleep(0.6)
 
     return selected
 
@@ -367,6 +417,8 @@ def click_filter_by_name(page, pattern: str, timeout_sec: float = 10.0) -> bool:
 
 def open_menu_for_row(page, row) -> None:
     """Hover a song row and click its three-dot menu button."""
+    row.evaluate("node => node.scrollIntoView({ behavior: 'instant', block: 'center' })")
+    time.sleep(0.2)
     row.hover(timeout=3000)
     time.sleep(0.4)
     row_menu = row.locator("ytmusic-menu-renderer").first
@@ -379,14 +431,46 @@ def open_menu_for_row(page, row) -> None:
     raise RuntimeError("Could not find menu button on matching song row.")
 
 
-def add_single_song_to_ytmusic(page, query: str) -> tuple[bool, str]:
-    """Check LIBRARY across all results, then check first 3 Songs results & save matching song."""
+def wait_for_search_results_or_refresh(page, query: str) -> None:
+    """Wait for search tabs/rows to load; if the page stalls/times out, refresh and re-submit."""
+    for attempt in range(2):
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            has_rows = page.locator("ytmusic-responsive-list-item-renderer").count() > 0
+            has_tabs = page.locator("tp-yt-paper-tab, [role='tab'], yt-chip-cloud-chip-renderer").count() > 0
+            if has_rows or has_tabs:
+                return
+            time.sleep(0.4)
+
+        if attempt == 0:
+            refresh_ytmusic_page(page, reason="search results timed out")
+            search_box = page.locator(
+                'xpath=//*[@id="layout"]/ytmusic-nav-bar/div[2]/ytmusic-search-box/div/div[1]'
+            ).first
+            search_box.click(timeout=8000)
+            time.sleep(0.4)
+            search_input = page.locator("ytmusic-search-box input").first
+            if search_input.count() > 0:
+                search_input.fill("")
+                search_input.fill(query)
+                search_input.press("Enter")
+            else:
+                page.keyboard.type(query)
+                page.keyboard.press("Enter")
+            time.sleep(2.5)
+
+
+def add_single_song_to_ytmusic(page, query: str, max_results: int = 3) -> tuple[bool, str]:
+    """Check LIBRARY across all results, then check first `max_results` Songs results & save matching song."""
     expected_song, expected_artist = split_query_song_and_artist(query)
+
+    if is_page_unresponsive_or_timed_out(page):
+        refresh_ytmusic_page(page, reason="page unresponsive before search")
 
     search_box = page.locator(
         'xpath=//*[@id="layout"]/ytmusic-nav-bar/div[2]/ytmusic-search-box/div/div[1]'
     ).first
-    search_box.click()
+    search_box.click(timeout=8000)
     time.sleep(0.4)
 
     search_input = page.locator("ytmusic-search-box input").first
@@ -399,6 +483,7 @@ def add_single_song_to_ytmusic(page, query: str) -> tuple[bool, str]:
         page.keyboard.press("Enter")
 
     time.sleep(2.5)
+    wait_for_search_results_or_refresh(page, query)
 
     # 1. Check the LIBRARY top tab across all loaded/scrolled results first
     print("  Checking 'LIBRARY' tab...")
@@ -426,8 +511,8 @@ def add_single_song_to_ytmusic(page, query: str) -> tuple[bool, str]:
     else:
         print("  Warning: 'Songs' filter did not appear; checking current results.")
 
-    # 3. Inspect up to the first 3 visible song results and save the first song+artist match
-    top_rows = get_top_visible_rows(page, limit=3)
+    # 3. Inspect up to the first `max_results` visible song results and save the first song+artist match
+    top_rows = get_top_visible_rows(page, limit=max_results)
     if not top_rows:
         clear_search_box(page)
         return False, f"no song rows found for '{expected_song}'"
@@ -465,12 +550,25 @@ def add_single_song_to_ytmusic(page, query: str) -> tuple[bool, str]:
 
 
 def clear_search_box(page) -> None:
-    clear_btn = page.locator(
-        "ytmusic-search-box #clear-button, ytmusic-search-box button[aria-label*='Clear']"
-    ).first
-    if clear_btn.count() > 0 and clear_btn.is_visible():
-        clear_btn.click()
-        time.sleep(0.5)
+    try:
+        clear_btn = page.locator(
+            "ytmusic-search-box #clear-button, ytmusic-search-box button[aria-label*='Clear']"
+        ).first
+        if clear_btn.count() > 0 and clear_btn.is_visible():
+            clear_btn.click(timeout=3000)
+            time.sleep(0.5)
+    except Exception:
+        pass
+
+
+def process_song_with_page_recovery(page, query: str, max_results: int = 3) -> tuple[bool, str]:
+    """Run add_single_song_to_ytmusic, refreshing the page once if a timeout/UI error occurs."""
+    try:
+        return add_single_song_to_ytmusic(page, query, max_results=max_results)
+    except (PlaywrightTimeoutError, Exception) as first_exc:
+        print(f"  Browser/page stall detected ({first_exc}). Refreshing YouTube Music and retrying track...")
+        refresh_ytmusic_page(page, reason="automatic recovery")
+        return add_single_song_to_ytmusic(page, query, max_results=max_results)
 
 
 def run_migration() -> None:
@@ -511,7 +609,7 @@ def run_migration() -> None:
             print(f"[{total_left} left] Processing: {query}")
 
             try:
-                ok, status = add_single_song_to_ytmusic(yt_page, query)
+                ok, status = process_song_with_page_recovery(yt_page, query, max_results=3)
                 if ok:
                     remaining.pop(0)
                     write_lines_atomically(PROGRESS_FILE, remaining)
@@ -523,7 +621,7 @@ def run_migration() -> None:
                     print(f"  Skipped ({status}); logged to {FAILED_FILE}.")
             except Exception as exc:
                 write_lines_atomically(PROGRESS_FILE, remaining)
-                print(f"  Error on '{query}': {exc}")
+                print(f"  Error on '{query}' even after page refresh: {exc}")
                 print("  Progress saved. Stopping safely so you can fix/retry without losing your place.")
                 break
 
