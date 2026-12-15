@@ -2,6 +2,8 @@
 
 A pair of Python + Playwright scripts that scrape track links from a Spotify playlist or Liked Songs list and add/verify those songs in a YouTube Music library via a remote-debugging Chrome session.
 
+Disclaimer: This is an unofficial tool built for users who already have active Spotify and YouTube Music accounts and want to transfer or sync their tracks between them. It is not affiliated with, endorsed by, or officially supported by Spotify or Google/YouTube.
+
 ## Repository Structure
 
 ```text
