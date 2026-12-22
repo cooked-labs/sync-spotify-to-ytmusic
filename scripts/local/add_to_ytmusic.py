@@ -15,15 +15,13 @@ CHROME_PATHS = [
 ]
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPTS_DIR.parent
+REPO_ROOT = SCRIPTS_DIR.parent.parent
 LOG_DIR = REPO_ROOT / "log"
 USER_DATA_DIR = Path(os.environ.get("YTMUSIC_USER_DATA_DIR", REPO_ROOT / "chrome_debug"))
+CHROME_DEBUG_HOST = os.environ.get("CHROME_DEBUG_HOST", "127.0.0.1")
 DEBUG_PORT = int(os.environ.get("CHROME_DEBUG_PORT", "9222"))
-YTMUSIC_URL = "https://music.youtube.com/"
-
-SOURCE_FILE = Path(os.environ.get("SPOTIFY_TRACKS_FILE", LOG_DIR / "spotify_tracks.txt"))
-PROGRESS_FILE = Path(os.environ.get("YTMUSIC_PROGRESS_FILE", LOG_DIR / "ytmusic_progress.txt"))
-FAILED_FILE = Path(os.environ.get("YTMUSIC_FAILED_FILE", LOG_DIR / "ytmusic_failed.txt"))
+CDP_URL = os.environ.get("CDP_URL", f"http://{CHROME_DEBUG_HOST}:{DEBUG_PORT}").rstrip("/")
+YTMUSIC_URL = 'https://music.youtube.com/'
 
 
 def find_chrome() -> str:
@@ -34,34 +32,101 @@ def find_chrome() -> str:
     raise FileNotFoundError("Could not find chrome.exe in standard Windows folders.")
 
 
-def is_cdp_reachable(port: int) -> bool:
+def _cdp_version_request(host: str, port: int, timeout: float):
+    import urllib.request
+    url = f"http://{host}:{port}/json/version"
+    req = urllib.request.Request(url, headers={"Host": f"localhost:{port}"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def is_cdp_reachable(port: int = DEBUG_PORT) -> bool:
+    import urllib.error
     try:
-        resp = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=2)
-        return resp.status_code == 200
-    except requests.RequestException:
+        with _cdp_version_request(CHROME_DEBUG_HOST, port, 2.0) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return False
+
+
+def _cleanup_stale_singleton_locks(user_data_dir: Path) -> None:
+    if os.name == "nt":
+        try:
+            res = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq chrome.exe"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if "chrome.exe" in (res.stdout or "").lower():
+                return
+        except Exception:
+            pass
+    else:
+        try:
+            res = subprocess.run(
+                ["pgrep", "-f", "chrome"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                return
+        except Exception:
+            pass
+
+    for lock_file in user_data_dir.glob("Singleton*"):
+        try:
+            lock_file.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def ensure_chrome_running(start_url: str = YTMUSIC_URL) -> None:
     if is_cdp_reachable(DEBUG_PORT):
-        print(f"Reusing existing Chrome debug session on port {DEBUG_PORT}.")
+        print(f"Reusing existing Chrome debug session at {CDP_URL}.")
         return
+    if CHROME_DEBUG_HOST not in ("127.0.0.1", "localhost", "host.docker.internal"):
+        raise RuntimeError(
+            f"Remote Chrome CDP not reachable at {CDP_URL}. "
+            f"Launch Chrome on the host with --remote-debugging-port={DEBUG_PORT} first."
+        )
+    if CHROME_DEBUG_HOST == "host.docker.internal":
+        # Inside Docker, host Chrome is started by the wrapper script; re-check loopback if local
+        raise RuntimeError(
+            f"Remote Chrome CDP not reachable at {CDP_URL}. "
+            f"Launch Chrome on the host with --remote-debugging-port={DEBUG_PORT} first."
+        )
 
     chrome_exe = find_chrome()
     USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _cleanup_stale_singleton_locks(USER_DATA_DIR)
     print("Launching Chrome...")
+    popen_kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
     subprocess.Popen([
         chrome_exe,
         f"--remote-debugging-port={DEBUG_PORT}",
         f"--user-data-dir={USER_DATA_DIR}",
+        "--no-first-run",
+        "--no-default-browser-check",
         start_url,
-    ])
+    ], **popen_kwargs)
 
-    for _ in range(20):
+    for _ in range(40):
         if is_cdp_reachable(DEBUG_PORT):
             return
         time.sleep(0.5)
     raise RuntimeError("Chrome launched, but the remote debugging port did not respond in time.")
+
+SOURCE_FILE = Path(os.environ.get("SPOTIFY_TRACKS_FILE", LOG_DIR / "spotify_tracks.txt"))
+PROGRESS_FILE = Path(os.environ.get("YTMUSIC_PROGRESS_FILE", LOG_DIR / "ytmusic_progress.txt"))
+FAILED_FILE = Path(os.environ.get("YTMUSIC_FAILED_FILE", LOG_DIR / "ytmusic_failed.txt"))
 
 
 def prepare_progress_file(source_path: Path, progress_path: Path) -> list[str]:
@@ -581,8 +646,8 @@ def run_migration() -> None:
     ensure_chrome_running(YTMUSIC_URL)
 
     with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
-        context = browser.contexts[0]
+        browser = p.chromium.connect_over_cdp(CDP_URL)
+        context = browser.contexts[0] if browser.contexts else browser.new_context()
 
         yt_page = None
         for tab in context.pages:
@@ -591,15 +656,25 @@ def run_migration() -> None:
                 break
 
         if yt_page is None:
-            yt_page = context.new_page()
-            yt_page.goto(YTMUSIC_URL, wait_until="domcontentloaded")
+            yt_page = context.pages[0] if context.pages else context.new_page()
 
         yt_page.bring_to_front()
+        if "music.youtube.com" not in (yt_page.url or ""):
+            print(f"Opening {YTMUSIC_URL} in Chrome...")
+            try:
+                yt_page.goto(YTMUSIC_URL, wait_until="domcontentloaded", timeout=30000)
+            except Exception as exc:
+                print(f"Note: initial navigation to {YTMUSIC_URL} timed out or paused ({exc}); continuing.")
+            yt_page.bring_to_front()
 
         print("\n1. A YouTube Music tab is open in Chrome.")
         print("2. Sign into your YouTube Music account in that tab if you aren't already.")
         input("3. Press ENTER here in the terminal when you're ready to start adding songs...\n")
 
+        for tab in context.pages:
+            if "music.youtube.com" in tab.url:
+                yt_page = tab
+                break
         yt_page.bring_to_front()
 
         while remaining:

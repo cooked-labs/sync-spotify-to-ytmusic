@@ -5,6 +5,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from add_to_ytmusic import (
+    CDP_URL,
     DEBUG_PORT,
     FAILED_FILE,
     LOG_DIR,
@@ -96,7 +97,7 @@ def run_retry_passes() -> None:
     ensure_chrome_running(YTMUSIC_URL)
 
     with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
+        browser = p.chromium.connect_over_cdp(CDP_URL)
         context = browser.contexts[0]
 
         yt_page = None
