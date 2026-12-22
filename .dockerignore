@@ -1,0 +1,14 @@
+.git/
+.github/
+chrome_debug/
+spotify_session/
+log/*
+!log/.gitkeep
+!log/ytmusic_manual.txt
+__pycache__/
+*.py[cod]
+*.tmp
+.venv/
+venv/
+env/
+.env
