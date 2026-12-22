@@ -9,23 +9,40 @@ A set of Python + Playwright scripts that scrape track links from a Spotify play
 ```text
 .
 ├── scripts/
-│   ├── generate_spotify_list.py
-│   ├── add_to_ytmusic.py
-│   ├── retry_failed_ytmusic.py
-│   ├── clear_manual_errors.py
-│   ├── clear_logs.py
-│   ├── run_sync.py
-│   └── run_sync_with_retry.py
+│   ├── docker/
+│   │   ├── run_docker.sh
+│   │   ├── run_docker_add_to_ytmusic.sh
+│   │   ├── run_docker_retry_ytmusic.sh
+│   │   ├── run_docker_clear_logs.sh
+│   │   ├── run_docker_clear_manual_errors.sh
+│   ├── powershell/
+│   │   ├── run_add_to_ytmusic.ps1
+│   │   └── run_clear_logs.ps1
+│   │   └── run_clear_manual_error_log.ps1
+│   │   └── run_full_sync.ps1
+│   │   └── run_retry_ytmusic.ps1
+│   └── local/
+│       ├── generate_spotify_list.py
+│       ├── add_to_ytmusic.py
+│       ├── retry_failed_ytmusic.py
+│       ├── clear_manual_errors.py
+│       ├── clear_logs.py
+│       ├── run_sync.py
+│       └── run_sync_with_retry.py
 ├── log/
 │   ├── .gitkeep
-│   └── ytmusic_manual.txt
+├── Dockerfile
+├── .dockerignore
+├── .github/workflows/release-image.yml
 ├── requirements.txt
 ├── .gitignore
 ├── LICENSE
 └── README.md
 ```
 
-## Setup
+> **Note on Branches:** On `main`, `scripts/local/*.py` serves as the Python automation worker layer executed inside the Docker container. The legacy PowerShell-native local workflow is preserved on the `local` branch.
+
+## Option A: Run Locally (No Docker Image Required) [`local` branch]
 
 1. Install Python dependencies:
    ```bash
@@ -35,60 +52,102 @@ A set of Python + Playwright scripts that scrape track links from a Spotify play
    ```bash
    playwright install
    ```
+3. Run the full sync + 3-pass retry workflow:
+   ```bash
+   python scripts/local/run_sync_with_retry.py
+   ```
+
+## Option B: Run via Pre-Built Docker Image (GHCR) [`main` branch]
+
+If you prefer not to install Python/Playwright dependencies locally, pull the release image from GitHub Container Registry using the helper scripts in `scripts/docker/` (or the Windows PowerShell wrappers in `scripts/powershell/`).
+
+The browser-backed Docker scripts automatically check whether Chrome is already listening on port `9222` and launch Chrome on your host with `--remote-debugging-port=9222` and `--user-data-dir="<repo_root>/chrome_debug"` if it isn't running yet. (Set `START_CHROME=0` if you prefer to launch Chrome yourself.)
+
+### Windows (PowerShell Wrapper)
+
+If you are on Windows and prefer running from PowerShell instead of opening Git Bash directly, use the wrappers in `scripts/powershell/`. They require **Git for Windows** (`bash.exe`) and **Docker Desktop** on the host machine and automatically resolve the repository root dynamically (no hardcoded host paths).
+
+- **Run the `:latest` release image (pulls latest):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\powershell\run_full_sync.ps1
+  ```
+
+*(If your PowerShell execution policy allows local unsigned scripts, you can run `.\scripts\powershell\run_full_sync.ps1` directly without `-ExecutionPolicy Bypass`.)*
+
+### Linux / macOS / Git Bash
+
+Linux and macOS users can run the `.sh` scripts in `scripts/docker/` directly. No separate Linux wrapper scripts are needed.
+
+1. Make the Docker helper scripts executable (first time only on macOS/Linux/Git Bash):
+   ```bash
+   chmod +x scripts/docker/*.sh
+   ```
+2. Run the workflow you need from the repository root:
+   - **Full sync + 3-pass retry:** `./scripts/docker/run_docker.sh`
+   - **Add to YouTube Music only:** `./scripts/docker/run_docker_add_to_ytmusic.sh`
+   - **Retry failed tracks (3 passes) only:** `./scripts/docker/run_docker_retry_ytmusic.sh`
+   - **Clear all logs:** `./scripts/docker/run_docker_clear_logs.sh`
+   - **Clear manual error list:** `./scripts/docker/run_docker_clear_manual_errors.sh`
+   - **Build & smoke-test image locally:** `./scripts/docker/test_docker_local.sh`
+
+You can override `IMAGE`, `CHROME_DEBUG_HOST`, `CHROME_DEBUG_PORT`, `LOG_DIR`, set `PULL=0` to skip `docker pull`, or set `START_CHROME=0` to disable automatic Chrome launching.
 
 ## How to Run
 
-### Run Full Sync + Automatic Error Retries (Recommended)
-From the repository root, run:
-```bash
-python scripts/run_sync_with_retry.py
-```
-This runs `scripts/run_sync.py` (scraping Spotify into `log/spotify_tracks.txt` and syncing into YouTube Music checking the top 3 results) and then automatically runs `scripts/retry_failed_ytmusic.py` (3 retry passes checking up to the top 10 search results).
+### 1. Run Full Sync + Automatic Error Retries (Recommended)
+- **Windows PowerShell (Docker):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\powershell\run_full_sync.ps1
+  ```
+- **Linux / macOS / Git Bash (Docker):**
+  ```bash
+  ./scripts/docker/run_docker.sh
+  ```
+- **Local Python:**
+  ```bash
+  python scripts/local/run_sync_with_retry.py
+  ```
+This runs `scripts/local/run_sync.py` (scraping Spotify into `log/spotify_tracks.txt` and syncing into YouTube Music checking the top 3 results) and then automatically runs `scripts/local/retry_failed_ytmusic.py` (3 retry passes checking up to the top 10 search results).
 
-### Run Initial Sync Only (Unchanged)
-```bash
-python scripts/run_sync.py
-```
+### 2. Run Add to YouTube Music Only
+- **Local Python:**
+  ```bash
+  python scripts/local/add_to_ytmusic.py
+  ```
+- **Docker:**
+  ```bash
+  ./scripts/docker/run_docker_add_to_ytmusic.sh
+  ```
 
-### Run Retry Failed Tracks Only
+### 3. Run Retry Failed Tracks Only (3 Passes)
 If you already have failed entries in `log/ytmusic_failed.txt` and only want to run the 3-pass retry workflow:
-```bash
-python scripts/retry_failed_ytmusic.py
-```
+- **Local Python:**
+  ```bash
+  python scripts/local/retry_failed_ytmusic.py
+  ```
+- **Docker:**
+  ```bash
+  ./scripts/docker/run_docker_retry_ytmusic.sh
+  ```
 - Runs up to **3 passes** over `log/ytmusic_failed.txt`, checking the **first 10 search results** (after checking the **LIBRARY** tab).
 - Removes tracks from `log/ytmusic_failed.txt` as soon as they succeed, or replaces the entry with the newest error if they fail again.
 - After all 3 passes finish, moves any tracks that still had no search match into `log/ytmusic_manual.txt` and prints a copy-pasteable list of songs in the terminal so you can add them manually in YouTube Music.
 
-### Clear the Manual Error File
-To reset `log/ytmusic_manual.txt` back to a blank file:
-```bash
-python scripts/clear_manual_errors.py
-```
-
-### Clear All Log & State Files
-To clear all generated runtime logs and checkpoints inside `log/` (preserving `log/.gitkeep` and resetting `log/ytmusic_manual.txt` to a blank file):
-```bash
-python scripts/clear_logs.py
-```
-
-### Run Individual Base Scripts
+### Utility Scripts
 - **Scrape Spotify tracks only:**
   ```bash
-  python scripts/generate_spotify_list.py
+  python scripts/local/generate_spotify_list.py
   ```
-- **Sync to YouTube Music only (top 3 results):**
+- **Run initial sync only (without retry passes):**
   ```bash
-  python scripts/add_to_ytmusic.py
+  python scripts/local/run_sync.py
   ```
-
-## What to Do at Each Step
-
-1. **Chrome & Spotify login:** The script reuses an existing Chrome remote debugging session on port `9222` or launches Chrome with a persistent profile in `chrome_debug/`. Log into Spotify in that window and open your Liked Songs or target playlist.
-2. **Press ENTER to scrape:** Once the tracks are visible on screen, press **ENTER** in the terminal so `generate_spotify_list.py` can scroll through the list and save ordered track URLs to `log/spotify_tracks.txt`.
-3. **YouTube Music sign-in:** `add_to_ytmusic.py` opens or focuses `https://music.youtube.com/`. Sign into your YouTube Music account if needed, then press **ENTER** in the terminal to start processing tracks.
-4. **Library check, song matching & automatic page refresh:**
-   - For each track, the script checks the **LIBRARY** tab first (scrolling through results), switches back to **YT MUSIC** and filters by **Songs** if not already present, checks the top 3 results (or top 10 during `retry_failed_ytmusic.py`) for both song and artist matches, and saves matching tracks.
-   - If the YouTube Music page times out or stalls during a long run, both `add_to_ytmusic.py` and `retry_failed_ytmusic.py` automatically reload the YouTube Music tab and retry the current track.
+- **Clear the manual error file (`log/ytmusic_manual.txt`):**
+  - Local: `python scripts/local/clear_manual_errors.py`
+  - Docker: `./scripts/docker/run_docker_clear_manual_errors.sh`
+- **Clear all log & state files in `log/` (preserving `log/.gitkeep` and blank `log/ytmusic_manual.txt`):**
+  - Local: `python scripts/local/clear_logs.py`
+  - Docker: `./scripts/docker/run_docker_clear_logs.sh`
 
 ## Log & State Files (`log/`)
 
@@ -101,6 +160,10 @@ python scripts/clear_logs.py
 ## Environment Variables
 
 You can override default paths and ports if needed:
+- `IMAGE` (default: `ghcr.io/cooked-labs/sync-spotify-to-ytmusic:latest` in `run_docker.sh` / `run_full_sync.ps1`)
+- `PULL` (default: `1`; set to `0` to skip `docker pull`)
+- `START_CHROME` (default: `1`; set to `0` in Docker scripts to skip auto-launching Chrome on the host)
+- `CHROME_DEBUG_HOST` (default: `127.0.0.1`; set to `host.docker.internal` when running in Docker against a host Chrome session)
 - `CHROME_DEBUG_PORT` (default: `9222`)
 - `YTMUSIC_USER_DATA_DIR` (default: `<repo_root>/chrome_debug`)
 - `SPOTIFY_TRACKS_FILE` (default: `<repo_root>/log/spotify_tracks.txt`)
